@@ -1,15 +1,21 @@
 """Synchronization engine coordinating Librus data collection, deduplication, and Google Docs delivery."""
 
+from collections import Counter
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional
 
 from librus_collector.config import AppConfig, get_config
-from librus_collector.formatter import assemble_full_document, format_batch_for_doc
+from librus_collector.formatter import (
+    assemble_full_document,
+    extract_doc_item_titles,
+    format_batch_for_doc,
+    parse_first_doc_item,
+)
 from librus_collector.google_docs import GoogleDocsSync
 from librus_collector.item_store import ItemStore
 from librus_collector.librus_client import LibrusClient
-from librus_collector.models import SchoolItemType, SyncResult
+from librus_collector.models import BackfillResult, SchoolItemType, SyncResult, parse_item_datetime
 from librus_collector.state import SyncStateManager
 from librus_collector.telegram_notifier import TelegramNotifier
 
@@ -157,6 +163,160 @@ class LibrusSyncEngine:
                 error_message=str(e),
                 doc_id=self.docs_sync.doc_id,
             )
+
+    def run_backfill(
+        self,
+        limit_messages: Optional[int] = None,
+        dry_run: bool = False,
+    ) -> BackfillResult:
+        """
+        Execute backfill mode:
+        1. Verify all three connections: Librus, Google Doc, and Telegram (sends a small notice).
+           Stops immediately if any connection fails.
+        2. Read the first (newest) item in the Google Doc to determine when the last sync occurred.
+        3. Fetch items from Librus API and record everything up to that last synced item into
+           local state JSON (without writing to Google Doc or sending items to Telegram).
+        4. Report how many newer items remain for the next normal sync.
+        """
+        start_time = datetime.now(timezone.utc)
+        res = BackfillResult(
+            timestamp=start_time,
+            success=False,
+            doc_id=self.docs_sync.doc_id,
+            dry_run=dry_run,
+        )
+
+        # ── Step 1a: Check Librus connection ──
+        try:
+            client = self._get_client()
+            client.login_sync()
+            res.librus_ok = True
+            logger.info("Backfill check: Librus connection OK.")
+        except Exception as e:
+            res.error_message = f"Librus connection failed: {e}"
+            logger.error(res.error_message)
+            return res
+
+        # ── Step 1b: Check Google Doc connection & read content ──
+        try:
+            doc_text = self.docs_sync.read_document_text()
+            res.google_doc_ok = True
+            logger.info("Backfill check: Google Doc connection OK (doc_id=%s).", self.docs_sync.doc_id)
+        except Exception as e:
+            res.error_message = f"Google Doc connection failed: {e}"
+            logger.error(res.error_message)
+            return res
+
+        # ── Step 1c: Check Telegram connection (send small backfill message) ──
+        if not self.telegram_notifier.is_configured:
+            res.error_message = (
+                "Telegram is not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env."
+            )
+            logger.error(res.error_message)
+            return res
+
+        mode_note = " (dry-run)" if dry_run else ""
+        tg_msg = (
+            f"🔄 <b>Librus Collector</b>: Backfill mode{mode_note} started — "
+            "all connections verified. Syncing local state from Google Doc."
+        )
+        if not self.telegram_notifier.send_message(tg_msg):
+            res.error_message = "Telegram connection failed: could not deliver backfill notice."
+            logger.error(res.error_message)
+            return res
+        res.telegram_ok = True
+        logger.info("Backfill check: Telegram connection OK.")
+
+        # ── Step 2: Parse first Google Doc item to determine last sync cutoff ──
+        first_item = parse_first_doc_item(doc_text)
+        if not first_item or not first_item.get("date"):
+            res.error_message = (
+                "Could not determine the last synced item date from the Google Doc "
+                "(the document may be empty or missing a 'Data / Date:' field)."
+            )
+            logger.error(res.error_message)
+            return res
+
+        cutoff_dt = parse_item_datetime(first_item["date"])
+        if cutoff_dt is None:
+            res.error_message = (
+                f"Could not parse date '{first_item['date']}' from the first Google Doc item."
+            )
+            logger.error(res.error_message)
+            return res
+
+        res.last_doc_item_title = first_item.get("title")
+        res.last_doc_item_type = first_item.get("item_type")
+        res.last_doc_item_date = first_item.get("date")
+        res.cutoff_timestamp = cutoff_dt.isoformat()
+
+        # ── Step 3: Load data from Librus API and populate local state up to cutoff ──
+        fetch_limit = limit_messages or max(500, self.config.fetch_messages_limit)
+        try:
+            all_items = client.collect_all(limit_messages=fetch_limit)
+        except Exception as e:
+            res.error_message = f"Failed to collect items from Librus: {e}"
+            logger.error(res.error_message)
+            return res
+
+        res.items_fetched = len(all_items)
+
+        first_title_norm = (first_item.get("title") or "").strip().lower()
+        first_date_norm = (first_item.get("date") or "").strip()
+        doc_titles = extract_doc_item_titles(doc_text)
+
+        backfilled_items = []
+        pending_new_items = []
+
+        for item in all_items:
+            item_title_norm = item.title.strip().lower()
+            item_parsed_dt = parse_item_datetime(item.date)
+            same_as_first_doc_item = (
+                bool(first_title_norm)
+                and item_title_norm == first_title_norm
+                and item.date.strip() == first_date_norm
+            )
+            if item_parsed_dt is None:
+                # Dateless items (e.g. 'brak' homework or events without a date):
+                # treat as backfilled if their title already exists in the Google Doc.
+                if item_title_norm in doc_titles:
+                    backfilled_items.append(item)
+                else:
+                    pending_new_items.append(item)
+            elif same_as_first_doc_item or item_parsed_dt <= cutoff_dt:
+                backfilled_items.append(item)
+            else:
+                pending_new_items.append(item)
+
+        if not dry_run and backfilled_items:
+            self.state_manager.mark_synced(backfilled_items)
+
+        # Filter pending items against state (in case some were already recorded)
+        if not dry_run:
+            pending_new_items = self.state_manager.filter_new(pending_new_items)
+        else:
+            backfilled_ids = {it.id for it in backfilled_items} | {it.canonical_id for it in backfilled_items}
+            pending_new_items = [
+                it for it in self.state_manager.filter_new(pending_new_items)
+                if it.id not in backfilled_ids and it.canonical_id not in backfilled_ids
+            ]
+
+        counts = Counter(it.item_type.value for it in pending_new_items)
+
+        res.items_backfilled = len(backfilled_items)
+        res.items_pending_new = len(pending_new_items)
+        res.pending_by_type = dict(sorted(counts.items()))
+        res.success = True
+
+        logger.info(
+            "Backfill completed%s: %d fetched, %d marked in state (<= %s), %d new items pending normal sync.",
+            mode_note,
+            res.items_fetched,
+            res.items_backfilled,
+            res.last_doc_item_date,
+            res.items_pending_new,
+        )
+        return res
 
     def assemble(self, group_by_type: Optional[bool] = None) -> Dict[str, Any]:
         """

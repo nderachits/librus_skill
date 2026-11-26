@@ -144,6 +144,43 @@ class SchoolFeedItem(BaseModel):
         return self.collected_at
 
 
+def parse_item_datetime(date_str: Optional[str]) -> Optional[datetime]:
+    """Parse a Librus or Google Doc date string into a timezone-aware UTC datetime."""
+    if not date_str or not isinstance(date_str, str):
+        return None
+    val = date_str.strip()
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        pass
+    # YYYY-MM-DD HH:MM:SS or YYYY-MM-DD HH:MM
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?", val)
+    if m:
+        return datetime(
+            int(m.group(1)),
+            int(m.group(2)),
+            int(m.group(3)),
+            int(m.group(4)),
+            int(m.group(5)),
+            int(m.group(6) or 0),
+            tzinfo=timezone.utc,
+        )
+    # YYYY-MM-DD
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", val)
+    if m:
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=timezone.utc)
+    # Polish DD.MM.YYYY
+    m = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", val)
+    if m:
+        return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)), tzinfo=timezone.utc)
+    return None
+
+
 class SyncResult(BaseModel):
     """Result summary of a sync run."""
 
@@ -157,3 +194,24 @@ class SyncResult(BaseModel):
     target_type: str = "google_doc"  # or 'local_file'
     error_message: Optional[str] = None
     item_ids_synced: List[str] = Field(default_factory=list)
+
+
+class BackfillResult(BaseModel):
+    """Result summary of a backfill run."""
+
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    success: bool
+    librus_ok: bool = False
+    google_doc_ok: bool = False
+    telegram_ok: bool = False
+    doc_id: Optional[str] = None
+    last_doc_item_title: Optional[str] = None
+    last_doc_item_type: Optional[str] = None
+    last_doc_item_date: Optional[str] = None
+    cutoff_timestamp: Optional[str] = None
+    items_fetched: int = 0
+    items_backfilled: int = 0
+    items_pending_new: int = 0
+    pending_by_type: Dict[str, int] = Field(default_factory=dict)
+    dry_run: bool = False
+    error_message: Optional[str] = None

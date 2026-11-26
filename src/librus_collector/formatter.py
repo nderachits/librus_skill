@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from librus_collector.models import SchoolFeedItem, SchoolItemType
+from librus_collector.models import SchoolFeedItem, SchoolItemType, parse_item_datetime
 
 TYPE_LABELS = {
     SchoolItemType.ANNOUNCEMENT: "OGŁOSZENIE / ANNOUNCEMENT",
@@ -105,6 +105,101 @@ def assemble_full_document(
         section_outputs.append("\n".join(sec_header) + "\n" + "\n".join(sec_blocks))
 
     return "\n\n".join(section_outputs).strip() + "\n"
+
+
+def extract_doc_item_titles(text: str) -> set[str]:
+    """Extract normalized (lowercased, stripped) titles of all '## [...] Title' headers in a doc."""
+    if not text or not text.strip():
+        return set()
+    import re
+    return {
+        m.group(1).strip().lower()
+        for m in re.finditer(r"(?:^|\n)##\s*\[[^\]]+\]\s*([^\n]+)", text)
+        if m.group(1).strip()
+    }
+
+
+def parse_first_doc_item(text: str) -> Optional[dict]:
+    """
+    Parse the first (topmost/newest) formatted item block with a valid parseable date
+    from a Google Doc (skipping dateless or 'brak' entries).
+    Returns a dict with keys: item_type, title, date, author; or None if no dated item is found.
+    """
+    if not text or not text.strip():
+        return None
+
+    import re
+
+    matches = list(re.finditer(r"(?:^|\n)##\s*\[([^\]]+)\]\s*([^\n]+)", text))
+    first_unparsed: Optional[dict] = None
+
+    for idx, header_match in enumerate(matches):
+        raw_label = header_match.group(1).strip().upper()
+        title = header_match.group(2).strip()
+
+        block_start = header_match.end()
+        block_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        block_text = text[block_start:block_end]
+
+        item_type = None
+        for stype, label in TYPE_LABELS.items():
+            if raw_label == label or stype.value in raw_label:
+                item_type = stype.value
+                break
+
+        date_match = re.search(
+            r"(?:Data\s*/\s*Date|Data|Date)\s*:\s*([^\n]+)",
+            block_text,
+            re.IGNORECASE,
+        )
+        author_match = re.search(
+            r"(?:Od\s*/\s*From|Od|From)\s*:\s*([^\n]+)",
+            block_text,
+            re.IGNORECASE,
+        )
+
+        date_val = date_match.group(1).strip() if date_match else None
+        parsed = {
+            "item_type": item_type or raw_label,
+            "title": title,
+            "date": date_val,
+            "author": author_match.group(1).strip() if author_match else None,
+        }
+
+        if first_unparsed is None:
+            first_unparsed = parsed
+
+        if date_val and parse_item_datetime(date_val) is not None:
+            return parsed
+
+    if first_unparsed is not None:
+        return first_unparsed
+
+    # Fallback when document has no '## [...]' headers
+    date_match = re.search(
+        r"(?:Data\s*/\s*Date|Data|Date)\s*:\s*([^\n]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if date_match and parse_item_datetime(date_match.group(1).strip()) is not None:
+        return {
+            "item_type": None,
+            "title": None,
+            "date": date_match.group(1).strip(),
+            "author": None,
+        }
+    sync_match = re.search(
+        r"LIBRUS UPDATE SYNC:\s*([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T\s][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)",
+        text,
+    )
+    if sync_match:
+        return {
+            "item_type": None,
+            "title": "LIBRUS UPDATE SYNC",
+            "date": sync_match.group(1).strip(),
+            "author": None,
+        }
+    return None
 
 
 def clean_markdown_batches(text: str) -> str:

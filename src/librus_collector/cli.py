@@ -58,6 +58,41 @@ def cmd_run(args):
         sys.exit(1)
 
 
+def cmd_backfill(args):
+    """Verify all connections, read last synced item from Google Doc, and backfill local state."""
+    config = get_config()
+    engine = LibrusSyncEngine(config=config)
+    limit = getattr(args, "limit", None)
+    dry_run = getattr(args, "dry_run", False)
+
+    print("Starting Librus backfill mode...")
+    result = engine.run_backfill(limit_messages=limit, dry_run=dry_run)
+
+    print("\nConnection checks:")
+    print(f"• Librus:     {'✅ OK' if result.librus_ok else '❌ FAILED'}")
+    print(f"• Google Doc: {'✅ OK' if result.google_doc_ok else '❌ FAILED'}")
+    print(f"• Telegram:   {'✅ OK' if result.telegram_ok else '❌ FAILED'}")
+
+    if not result.success:
+        print(f"\n❌ Backfill stopped: {result.error_message}")
+        sys.exit(1)
+
+    print("\nLast synced item found in Google Doc:")
+    if result.last_doc_item_type:
+        print(f"• Type:  {result.last_doc_item_type}")
+    if result.last_doc_item_title:
+        print(f"• Title: {result.last_doc_item_title}")
+    print(f"• Date:  {result.last_doc_item_date}")
+
+    print("\nBackfill summary" + (" (DRY RUN - state file not modified):" if result.dry_run else ":"))
+    print(f"• Total items fetched from Librus: {result.items_fetched}")
+    print(f"• Items recorded in local state ({config.state_file_path}): {result.items_backfilled}")
+    print(f"• New items waiting for normal sync (`librus-sync run`): {result.items_pending_new}")
+    if result.pending_by_type:
+        for item_type, count in result.pending_by_type.items():
+            print(f"    - {item_type}: {count}")
+
+
 def cmd_clean(args):
     """Clean duplicate sync batches from local updates file and deduplicate state history."""
     config = get_config()
@@ -315,6 +350,25 @@ def main():
         help="Rebuild and reassemble the entire document compendium from stored items after syncing",
     )
     p_run.set_defaults(func=cmd_run)
+
+    # backfill
+    p_backfill = subparsers.add_parser(
+        "backfill",
+        help="Verify connections, read last synced item from Google Doc, and backfill local state",
+    )
+    p_backfill.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Maximum number of Librus messages to fetch during backfill (default: 500)",
+    )
+    p_backfill.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Check connections and report counts without writing to local state JSON",
+    )
+    p_backfill.set_defaults(func=cmd_backfill)
 
     # assemble
     p_assemble = subparsers.add_parser(

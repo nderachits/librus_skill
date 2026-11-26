@@ -372,6 +372,16 @@ class GoogleDocsSync:
 
 
 
+    def read_document_text(self) -> str:
+        """Read and return the full plain text of the configured Google Doc."""
+        if not self.doc_id or not self.is_google_configured:
+            raise RuntimeError(
+                "Google Docs is not configured. Set GOOGLE_DOC_ID and valid credentials first."
+            )
+        service = self.get_service()
+        doc = service.documents().get(documentId=self.doc_id).execute()
+        return self._extract_text_from_doc(doc)
+
     def push_local_mirror_to_google(self) -> Dict[str, Any]:
         """Upload current local mirror file content to the configured Google Doc (rewrite)."""
         if not self.doc_id or not self.is_google_configured:
