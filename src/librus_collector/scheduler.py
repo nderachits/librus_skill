@@ -1,12 +1,14 @@
 """Daemon scheduler and cron / launchd configuration generator for hourly execution."""
 
 from datetime import datetime, timezone, timedelta
+import json
 import logging
+import os
 from pathlib import Path
 import signal
 import sys
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from librus_collector.sync_engine import LibrusSyncEngine
 
@@ -95,6 +97,134 @@ def generate_crontab_line(project_dir: Path) -> str:
     abs_dir = project_dir.resolve()
     uv_bin = get_uv_path()
     return f"0 * * * * cd {abs_dir} && PATH=/opt/homebrew/bin:/usr/local/bin:$PATH {uv_bin} run librus-sync run >> {abs_dir}/sync.log 2>&1"
+
+
+def get_librus_sync_command(project_dir: Path) -> str:
+    """Return the preferred command string to invoke librus-sync inside project_dir."""
+    abs_dir = project_dir.resolve()
+    venv_bin = abs_dir / ".venv" / "bin" / "librus-sync"
+    if venv_bin.exists():
+        return str(venv_bin)
+    return f"{get_uv_path()} run librus-sync"
+
+
+def detect_local_timezone() -> str:
+    """Detect the host's IANA timezone name (e.g. 'Europe/Warsaw'), falling back to 'UTC'."""
+    tz_env = os.getenv("TZ")
+    if tz_env and "/" in tz_env:
+        return tz_env.strip()
+    localtime = Path("/etc/localtime")
+    try:
+        if localtime.is_symlink():
+            target = str(localtime.resolve())
+            if "/zoneinfo/" in target:
+                return target.split("/zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return "UTC"
+
+
+def generate_hourly_sidecar_config(
+    project_dir: Path,
+    tz: Optional[str] = None,
+    cron: str = "0 * * * *",
+) -> Dict[str, Any]:
+    """Generate Antigravity sidecar.json config for hourly Librus sync."""
+    abs_dir = project_dir.resolve()
+    iana_tz = tz or detect_local_timezone()
+    sync_cmd = get_librus_sync_command(abs_dir)
+    log_path = abs_dir / "sync.log"
+    shell_cmd = (
+        f"cd {abs_dir} && "
+        f"PATH=/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH "
+        f"{sync_cmd} run >> {log_path} 2>&1"
+    )
+    return {
+        "builtin": "schedule",
+        "args": [
+            f"CRON_TZ={iana_tz} {cron}",
+            "/bin/sh",
+            "-c",
+            shell_cmd,
+        ],
+        "restart_policy": "always",
+        "display_name": "Librus Hourly Sync",
+        "description": (
+            f"Runs Librus Collector on schedule ({cron}, {iana_tz}), syncing new items "
+            "to Google Docs, data/items/, and Telegram, and logging to sync.log."
+        ),
+    }
+
+
+def generate_daily_monitor_sidecar_config(
+    project_dir: Path,
+    conversation_id: Optional[str] = None,
+    tz: Optional[str] = None,
+    monitor_time: str = "19:00",
+) -> Dict[str, Any]:
+    """
+    Generate Antigravity sidecar.json config for the daily Librus error monitor.
+    When conversation_id is provided, posts into that same conversation via
+    `agentapi send-message` instead of spawning a new conversation each day.
+    """
+    abs_dir = project_dir.resolve()
+    iana_tz = tz or detect_local_timezone()
+    parts = monitor_time.strip().split(":")
+    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+        raise ValueError(f"Invalid monitor_time '{monitor_time}'. Expected HH:MM (24-hour), e.g. '19:00'.")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Invalid monitor_time '{monitor_time}'. Hour must be 00-23 and minute 00-59.")
+
+    cron_expr = f"CRON_TZ={iana_tz} {minute} {hour} * * *"
+    log_path = abs_dir / "sync.log"
+    state_path = abs_dir / ".librus_state.json"
+    sync_cmd = get_librus_sync_command(abs_dir)
+
+    prompt = (
+        f"Daily Librus sync health check for {abs_dir}: "
+        f"1) Inspect {log_path} (last 200 lines) for any [ERROR], [WARNING], Traceback, or FAILED entries from the last 24 hours. "
+        f"2) Read {state_path} (or run `{sync_cmd} status`) to confirm last_sync_timestamp is recent (within the last 2 hours) and check total synced items. "
+        "3) Reply with a concise status report: a 2-line OK summary if healthy, or a clear summary of any errors/stale sync and suggested fix."
+    )
+
+    if conversation_id:
+        args = [
+            cron_expr,
+            "agentapi",
+            "send-message",
+            conversation_id,
+            prompt,
+        ]
+        target_desc = f"into conversation {conversation_id}"
+    else:
+        args = [
+            cron_expr,
+            "agentapi",
+            "new-conversation",
+            "--",
+            prompt,
+        ]
+        target_desc = "in a new conversation"
+
+    return {
+        "builtin": "schedule",
+        "args": args,
+        "restart_policy": "always",
+        "display_name": "Librus Daily Monitor",
+        "description": (
+            f"Every day at {hour:02d}:{minute:02d} ({iana_tz}), checks Librus sync logs and state "
+            f"for errors or stale runs and posts a concise health report {target_desc}."
+        ),
+        "agent_permissions": {
+            "workspace_uris": [f"file://{abs_dir}"],
+            "access_grants": [
+                f"read_file({log_path})",
+                f"read_file({state_path})",
+                f"command({sync_cmd} status)",
+            ],
+        },
+    }
 
 
 def generate_launchd_plist(project_dir: Path, label: str = "com.librus.collector") -> str:

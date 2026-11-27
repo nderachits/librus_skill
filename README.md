@@ -184,6 +184,27 @@ uv run librus-sync test-telegram --sample
 uv run librus-sync init-doc --title "Librus School Updates (NotebookLM)"
 ```
 
+### Backfill local state from an existing Google Doc:
+Verifies all 3 connections (Librus, Google Doc, Telegram), reads the latest dated item from your Google Doc, and seeds `.librus_state.json` without duplicating old messages or spamming Telegram:
+```bash
+uv run librus-sync backfill --dry-run
+uv run librus-sync backfill
+```
+
+### Run once per hour + daily error monitor in Antigravity (Sidecars):
+Generates two Antigravity sidecars in `~/.gemini/config/sidecars/`:
+- **Librus Hourly Sync** (`librus-hourly-sync`): runs `librus-sync run` every hour and logs to `sync.log` (zero LLM tokens).
+- **Librus Daily Monitor** (`librus-daily-monitor`): checks `sync.log` and `.librus_state.json` daily for errors or stale syncs. Pass `--conversation-id <id>` to post all daily reports into one dedicated Antigravity conversation via `agentapi send-message` instead of creating a new conversation each day.
+
+```bash
+# Preview generated sidecar.json files:
+uv run librus-sync install-sidecar --monitor-time 19:00 --conversation-id <conversation_id>
+
+# Write both sidecars to ~/.gemini/config/sidecars/:
+uv run librus-sync install-sidecar --monitor-time 19:00 --conversation-id <conversation_id> --write
+# Then enable "Librus Hourly Sync" and "Librus Daily Monitor" in the Antigravity Automations dashboard.
+```
+
 ### Run once per hour via crontab:
 ```bash
 uv run librus-sync install-cron

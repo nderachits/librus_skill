@@ -70,6 +70,17 @@ Create a new Google Doc automatically:
 uv run librus-sync init-doc --title "Librus School Updates (NotebookLM)"
 ```
 
+Backfill local state from an existing Google Doc (verifies Librus, Google Doc, and Telegram first):
+```bash
+uv run librus-sync backfill --dry-run
+uv run librus-sync backfill
+```
+
+Generate Antigravity sidecar configs (hourly sync + daily error monitor in one dedicated conversation):
+```bash
+uv run librus-sync install-sidecar --monitor-time 19:00 --conversation-id <conversation_id> --write
+```
+
 Generate hourly crontab entry:
 ```bash
 uv run librus-sync install-cron

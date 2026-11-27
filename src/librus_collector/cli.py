@@ -10,7 +10,13 @@ from librus_collector.config import get_config
 from librus_collector.google_docs import GoogleDocsSync
 from librus_collector.item_store import ItemStore
 from librus_collector.librus_client import LibrusClient
-from librus_collector.scheduler import DaemonScheduler, generate_crontab_line, generate_launchd_plist
+from librus_collector.scheduler import (
+    DaemonScheduler,
+    generate_crontab_line,
+    generate_daily_monitor_sidecar_config,
+    generate_hourly_sidecar_config,
+    generate_launchd_plist,
+)
 from librus_collector.security import mask_secret
 from librus_collector.state import SyncStateManager
 from librus_collector.sync_engine import LibrusSyncEngine
@@ -310,6 +316,42 @@ def cmd_install_cron(args):
     print(f"\n{line}\n")
 
 
+def cmd_install_sidecar(args):
+    """Generate Antigravity sidecar.json configs for hourly sync and daily error monitor."""
+    project_dir = Path.cwd()
+    sidecars_root = Path(args.config_dir).expanduser() / "sidecars"
+    tz = getattr(args, "tz", None)
+    monitor_time = getattr(args, "monitor_time", "19:00")
+    conversation_id = getattr(args, "conversation_id", None)
+
+    hourly_cfg = generate_hourly_sidecar_config(project_dir, tz=tz)
+    monitor_cfg = generate_daily_monitor_sidecar_config(
+        project_dir,
+        conversation_id=conversation_id,
+        tz=tz,
+        monitor_time=monitor_time,
+    )
+
+    hourly_path = sidecars_root / "librus-hourly-sync" / "sidecar.json"
+    monitor_path = sidecars_root / "librus-daily-monitor" / "sidecar.json"
+
+    if args.write:
+        for path, cfg in ((hourly_path, hourly_cfg), (monitor_path, monitor_cfg)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+        print(f"✅ Written hourly sidecar config to:  {hourly_path}")
+        print(f"✅ Written daily monitor config to:   {monitor_path}")
+        print("\nEnable 'Librus Hourly Sync' and 'Librus Daily Monitor' in the Antigravity Automations dashboard.")
+    else:
+        print(f"# 1. Hourly sync sidecar ({hourly_path}):")
+        print(json.dumps(hourly_cfg, indent=2, ensure_ascii=False))
+        print(f"\n# 2. Daily error monitor sidecar ({monitor_path}):")
+        print(json.dumps(monitor_cfg, indent=2, ensure_ascii=False))
+        print("\nPass --write to save both sidecar.json files.")
+
+
 def cmd_install_launchd(args):
     """Generate macOS launchd plist for hourly background service."""
     plist_content = generate_launchd_plist(Path.cwd())
@@ -438,6 +480,42 @@ def main():
     p_launchd = subparsers.add_parser("install-launchd", help="Generate macOS launchd service")
     p_launchd.add_argument("--write", action="store_true", help="Write plist file to ~/Library/LaunchAgents")
     p_launchd.set_defaults(func=cmd_install_launchd)
+
+    # install-sidecar
+    p_sidecar = subparsers.add_parser(
+        "install-sidecar",
+        help="Generate Antigravity sidecar configs for hourly sync and daily error monitor",
+    )
+    p_sidecar.add_argument(
+        "--write",
+        action="store_true",
+        help="Write sidecar.json files to ~/.gemini/config/sidecars/",
+    )
+    p_sidecar.add_argument(
+        "--conversation-id",
+        type=str,
+        default=None,
+        help="Existing Antigravity conversation ID for the daily monitor (uses agentapi send-message to reuse one session)",
+    )
+    p_sidecar.add_argument(
+        "--monitor-time",
+        type=str,
+        default="19:00",
+        help="Daily monitor run time in HH:MM 24-hour format (default: 19:00)",
+    )
+    p_sidecar.add_argument(
+        "--tz",
+        type=str,
+        default=None,
+        help="IANA timezone name (e.g. Europe/Warsaw). Auto-detected if omitted.",
+    )
+    p_sidecar.add_argument(
+        "--config-dir",
+        type=str,
+        default="~/.gemini/config",
+        help="Antigravity config directory (default: ~/.gemini/config)",
+    )
+    p_sidecar.set_defaults(func=cmd_install_sidecar)
 
     # clean
     p_clean = subparsers.add_parser("clean", help="Clean duplicate batches from the local updates file")
