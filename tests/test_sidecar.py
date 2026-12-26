@@ -34,10 +34,8 @@ def test_generate_daily_monitor_with_conversation_id(tmp_path):
     assert cfg["restart_policy"] == "always"
     assert cfg["display_name"] == "Librus Daily Monitor"
     assert cfg["args"][0] == "CRON_TZ=Europe/Warsaw 0 19 * * *"
-    assert cfg["args"][1] == "agentapi"
-    assert cfg["args"][2] == "send-message"
-    assert cfg["args"][3] == "abc-123"
-    assert "sync.log" in cfg["args"][4]
+    assert cfg["args"][1:5] == ["agentapi", "send-message", "--as-user", "abc-123"]
+    assert "sync.log" in cfg["args"][5]
     assert cfg["agent_permissions"]["workspace_uris"] == [f"file://{tmp_path.resolve()}"]
 
 
@@ -47,6 +45,19 @@ def test_generate_daily_monitor_without_conversation_id(tmp_path):
         conversation_id=None,
         tz="UTC",
         monitor_time="08:30",
+    )
+    assert cfg["args"][0] == "CRON_TZ=UTC 30 8 * * *"
+    assert cfg["args"][1:5] == ["--reuse-conversation", "agentapi", "new-conversation", "--"]
+    assert "sync.log" in cfg["args"][5]
+
+
+def test_generate_daily_monitor_without_reuse(tmp_path):
+    cfg = generate_daily_monitor_sidecar_config(
+        tmp_path,
+        conversation_id=None,
+        tz="UTC",
+        monitor_time="08:30",
+        reuse_conversation=False,
     )
     assert cfg["args"][0] == "CRON_TZ=UTC 30 8 * * *"
     assert cfg["args"][1:4] == ["agentapi", "new-conversation", "--"]
@@ -69,8 +80,6 @@ def test_cli_install_sidecar_write(tmp_path, capsys):
             "Europe/Warsaw",
             "--monitor-time",
             "19:00",
-            "--conversation-id",
-            "conv-999",
             "--config-dir",
             str(config_dir),
         ],
@@ -85,7 +94,7 @@ def test_cli_install_sidecar_write(tmp_path, capsys):
     hourly = json.loads(hourly_file.read_text(encoding="utf-8"))
     monitor = json.loads(monitor_file.read_text(encoding="utf-8"))
     assert hourly["display_name"] == "Librus Hourly Sync"
-    assert monitor["args"][2:4] == ["send-message", "conv-999"]
+    assert monitor["args"][1:5] == ["--reuse-conversation", "agentapi", "new-conversation", "--"]
 
     out = capsys.readouterr().out
     assert "Librus Hourly Sync" in out

@@ -161,11 +161,15 @@ def generate_daily_monitor_sidecar_config(
     conversation_id: Optional[str] = None,
     tz: Optional[str] = None,
     monitor_time: str = "19:00",
+    reuse_conversation: bool = True,
 ) -> Dict[str, Any]:
     """
     Generate Antigravity sidecar.json config for the daily Librus error monitor.
-    When conversation_id is provided, posts into that same conversation via
-    `agentapi send-message` instead of spawning a new conversation each day.
+    By default, uses `--reuse-conversation` with `agentapi new-conversation` so
+    every daily run continues a single conversation inside the automation's own
+    project while keeping editable Instructions in the Automations dashboard.
+    When conversation_id is explicitly provided, posts into that conversation via
+    `agentapi send-message --as-user`.
     """
     abs_dir = project_dir.resolve()
     iana_tz = tz or detect_local_timezone()
@@ -183,8 +187,9 @@ def generate_daily_monitor_sidecar_config(
 
     prompt = (
         f"Daily Librus sync health check for {abs_dir}: "
-        f"1) Inspect {log_path} (last 200 lines) for any [ERROR], [WARNING], Traceback, or FAILED entries from the last 24 hours. "
-        f"2) Read {state_path} (or run `{sync_cmd} status`) to confirm last_sync_timestamp is recent (within the last 2 hours) and check total synced items. "
+        f"1) Inspect {log_path} (last 200 lines) for any [ERROR], [WARNING], Traceback, or FAILED entries from the last 24 hours, "
+        f"and confirm the latest sync cycle timestamp in {log_path} is within the last 2 hours. "
+        f"2) Read {state_path} (or run `{sync_cmd} status`) to check total synced items and when the last new item was synced. "
         "3) Reply with a concise status report: a 2-line OK summary if healthy, or a clear summary of any errors/stale sync and suggested fix."
     )
 
@@ -193,10 +198,21 @@ def generate_daily_monitor_sidecar_config(
             cron_expr,
             "agentapi",
             "send-message",
+            "--as-user",
             conversation_id,
             prompt,
         ]
         target_desc = f"into conversation {conversation_id}"
+    elif reuse_conversation:
+        args = [
+            cron_expr,
+            "--reuse-conversation",
+            "agentapi",
+            "new-conversation",
+            "--",
+            prompt,
+        ]
+        target_desc = "in a single reused conversation"
     else:
         args = [
             cron_expr,

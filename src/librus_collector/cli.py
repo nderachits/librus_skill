@@ -495,7 +495,7 @@ def main():
         "--conversation-id",
         type=str,
         default=None,
-        help="Existing Antigravity conversation ID for the daily monitor (uses agentapi send-message to reuse one session)",
+        help="Optional existing Antigravity conversation ID (uses agentapi send-message --as-user; omit to use built-in --reuse-conversation)",
     )
     p_sidecar.add_argument(
         "--monitor-time",

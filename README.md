@@ -194,14 +194,14 @@ uv run librus-sync backfill
 ### Run once per hour + daily error monitor in Antigravity (Sidecars):
 Generates two Antigravity sidecars in `~/.gemini/config/sidecars/`:
 - **Librus Hourly Sync** (`librus-hourly-sync`): runs `librus-sync run` every hour and logs to `sync.log` (zero LLM tokens).
-- **Librus Daily Monitor** (`librus-daily-monitor`): checks `sync.log` and `.librus_state.json` daily for errors or stale syncs. Pass `--conversation-id <id>` to post all daily reports into one dedicated Antigravity conversation via `agentapi send-message` instead of creating a new conversation each day.
+- **Librus Daily Monitor** (`librus-daily-monitor`): checks `sync.log` and `.librus_state.json` daily for errors or stale syncs, reusing one dedicated Antigravity conversation via `--reuse-conversation`.
 
 ```bash
 # Preview generated sidecar.json files:
-uv run librus-sync install-sidecar --monitor-time 19:00 --conversation-id <conversation_id>
+uv run librus-sync install-sidecar --monitor-time 19:00
 
 # Write both sidecars to ~/.gemini/config/sidecars/:
-uv run librus-sync install-sidecar --monitor-time 19:00 --conversation-id <conversation_id> --write
+uv run librus-sync install-sidecar --monitor-time 19:00 --write
 # Then enable "Librus Hourly Sync" and "Librus Daily Monitor" in the Antigravity Automations dashboard.
 ```
 

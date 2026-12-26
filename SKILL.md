@@ -76,9 +76,9 @@ uv run librus-sync backfill --dry-run
 uv run librus-sync backfill
 ```
 
-Generate Antigravity sidecar configs (hourly sync + daily error monitor in one dedicated conversation):
+Generate Antigravity sidecar configs (hourly sync + daily error monitor reusing one dedicated conversation):
 ```bash
-uv run librus-sync install-sidecar --monitor-time 19:00 --conversation-id <conversation_id> --write
+uv run librus-sync install-sidecar --monitor-time 19:00 --write
 ```
 
 Generate hourly crontab entry:
